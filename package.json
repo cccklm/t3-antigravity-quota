@@ -1,0 +1,48 @@
+{
+  "name": "t3-antigravity-quota",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unofficial Windows Antigravity quota source for T3 Code, with an optional version-locked card UI patch.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "license": "MIT",
+  "author": "T3-Antigravity-Quota contributors",
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "stop": "node scripts/stop.mjs",
+    "status": "node scripts/status.mjs",
+    "probe": "node scripts/probe-once.mjs",
+    "reset-spent": "node scripts/reset-spent.mjs",
+    "t3-config": "node scripts/print-t3-config.mjs",
+    "test": "node tests/run.mjs",
+    "configure": "node scripts/configure.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "test:ui": "node --test ui/tests/*.test.mjs",
+    "check:release": "node scripts/check-release.mjs",
+    "build:release": "node scripts/build-release.mjs",
+    "ui:verify": "node ui/patch-server-asar.mjs --mode verify",
+    "ui:apply": "node ui/patch-server-asar.mjs --mode apply",
+    "ui:restore": "node ui/patch-server-asar.mjs --mode restore"
+  },
+  "devDependencies": {
+    "@electron/asar": "4.2.0"
+  },
+  "os": [
+    "win32"
+  ],
+  "files": [
+    "src/",
+    "scripts/",
+    "tests/",
+    "ui/",
+    "docs/",
+    "licenses/",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "config.example.json"
+  ]
+}

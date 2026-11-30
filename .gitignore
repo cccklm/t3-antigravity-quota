@@ -1,0 +1,36 @@
+# 运行时数据：认证副本、状态、日志、结果文件，一律不进仓库。
+data/
+scratch/
+
+# 本地配置（里面有本机路径和可选 token）。
+config.json
+
+# 实验/诊断留下的登录副本（无论放在哪个沙箱里）。
+antigravity-oauth-token*
+installation_id
+jetski_state.pbtxt
+acp-auth-state.json
+.alma-snapshots
+
+# 试跑/测试产生的临时输出。
+*.log
+*.tmp
+tmp/
+
+# 依赖与编辑器。
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+/.cache/
+/artifacts/
+/_tmp/
+*.asar
+*.bak
+*.orig
+*.exe
+*.dll
+*.db
+*.sqlite*
+*.zip

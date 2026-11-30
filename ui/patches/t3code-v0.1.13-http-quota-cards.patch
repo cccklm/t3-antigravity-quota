@@ -1,0 +1,461 @@
+diff --git a/apps/web/src/components/usage/UsageLimits.tsx b/apps/web/src/components/usage/UsageLimits.tsx
+index 03077275..f8544fbf 100644
+--- a/apps/web/src/components/usage/UsageLimits.tsx
++++ b/apps/web/src/components/usage/UsageLimits.tsx
+@@ -3,6 +3,7 @@ import {
+   type EnvironmentId,
+   type ProviderConsumeResetCreditOutcome,
+   ProviderConsumeResetCreditInput,
++  type ProviderInstanceId,
+   ServerProvider,
+   ServerProviderResetCredits,
+   ServerProviderUsageWindow,
+@@ -386,6 +387,19 @@ export function ResetCredits({
+   );
+ }
+ 
++function resolveHttpQuotaDriver(
++  providerInstanceId: ProviderInstanceId | undefined,
++  providers: readonly ServerProvider[],
++): ServerProvider["driver"] | undefined {
++  if (!providerInstanceId) return undefined;
++  const matched = providers.find((provider) => provider.instanceId === providerInstanceId);
++  if (matched) return matched.driver;
++  const known = Object.values(PROVIDER_PRESENTATION).find(
++    (entry) => String(entry.driverKind) === String(providerInstanceId),
++  );
++  return known?.driverKind;
++}
++
+ /** Advance now only on explicit refresh to avoid page repaints from ticking. */
+ export function UsageLimitsSection({
+   selectedEnvironmentIds,
+@@ -416,6 +430,18 @@ export function UsageLimitsSection({
+               providers: config.providers.filter((provider) => isVisible(provider.driver)),
+               usageLimitSources: config.usageLimitSources?.flatMap((source) => {
+                 const accounts = source.accounts.filter((account) => isVisible(account.driver));
++                if (source.kind === "http" && source.quotaAccounts) {
++                  const quotaAccounts = source.quotaAccounts.filter((account) => {
++                    const driver = resolveHttpQuotaDriver(
++                      account.providerInstanceId,
++                      config.providers,
++                    );
++                    return driver === undefined || isVisible(driver);
++                  });
++                  return quotaAccounts.length === 0 && source.quotaAccounts.length > 0
++                    ? []
++                    : [{ ...source, accounts, quotaAccounts }];
++                }
+                 return accounts.length === 0 && source.accounts.length > 0
+                   ? []
+                   : [{ ...source, accounts }];
+diff --git a/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx b/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx
+index 886dc684..b120cfac 100644
+--- a/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx
++++ b/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx
+@@ -3,6 +3,8 @@ import {
+   ProviderDriverKind,
+   ProviderInstanceId,
+   type ServerProvider,
++  UsageLimitSourceId,
++  type UsageLimitSourceSnapshot,
+ } from "@t3tools/contracts";
+ import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
+ import { describe, expect, it } from "vite-plus/test";
+@@ -103,3 +105,74 @@ describe("UsageLimitsPooled next refill", () => {
+     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
+   });
+ });
++
++describe("UsageLimitsPooled HTTP quota sources", () => {
++  it("groups model families, renders meter bars, and omits missing reset times", async () => {
++    const httpSource: UsageLimitSourceSnapshot = {
++      id: UsageLimitSourceId.make("antigravity-local"),
++      kind: "http",
++      label: "Antigravity Quota",
++      checkedAt,
++      accounts: [],
++      quotaAccounts: [
++        {
++          id: "antigravity",
++          label: "antigravity",
++          providerInstanceId: ProviderInstanceId.make("antigravity"),
++          windows: [
++            {
++              id: "gemini-weekly",
++              label: "Gemini · Weekly",
++              kind: "weekly",
++              usedPercent: 32.1,
++              resetsAt: "2026-10-26T16:00:00.000Z",
++            },
++            {
++              id: "gemini-5h",
++              label: "Gemini · 5-hour",
++              kind: "session",
++              usedPercent: 100,
++              resetsAt: "2026-10-25T19:00:00.000Z",
++            },
++            {
++              id: "3p-weekly",
++              label: "Claude & GPT (shared) · Weekly",
++              kind: "weekly",
++              usedPercent: 0,
++            },
++          ],
++        },
++      ],
++    };
++    const presentations = new Map([
++      [
++        EnvironmentId.make("desk"),
++        {
++          entry: { target: { label: "Desk" } },
++          serverConfig: {
++            providers: [],
++            usageLimitSources: [httpSource],
++          },
++        },
++      ],
++    ]);
++    await using screen = await render(
++      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
++    );
++
++    await expect.element(screen.getByText("Antigravity Quota")).toBeVisible();
++    await expect.element(screen.getByText("Gemini")).toBeVisible();
++    await expect.element(screen.getByText("Claude & GPT (shared)")).toBeVisible();
++    await expect.element(screen.getByText("68%")).toBeVisible();
++    await expect.element(screen.getByText("0%")).toBeVisible();
++    await expect.element(screen.getByText("100%")).toBeVisible();
++    const meters = screen.container.querySelectorAll('[role="meter"]');
++    expect(meters).toHaveLength(3);
++    expect(meters[0]?.getAttribute("aria-valuenow")).toBe("68");
++    expect(meters[1]?.getAttribute("aria-valuenow")).toBe("0");
++    expect(meters[2]?.getAttribute("aria-valuenow")).toBe("100");
++    expect(meters[2]?.closest(".rounded-lg.border")?.textContent).not.toContain("resets");
++    expect(screen.container.querySelectorAll('[role="progressbar"], progress')).toHaveLength(0);
++    await expect.element(screen.getByText("resets in 1d 0h").first()).toBeVisible();
++  });
++});
+diff --git a/apps/web/src/components/usage/UsageLimitsPooled.tsx b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+index 144bab9a..c2cdc769 100644
+--- a/apps/web/src/components/usage/UsageLimitsPooled.tsx
++++ b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+@@ -1,3 +1,4 @@
++import type { ServerProvider, UsageLimitSourceSnapshot } from "@t3tools/contracts";
+ import {
+   CHATGPT_USAGE_URL,
+   collectHttpQuotaSources,
+@@ -38,7 +39,9 @@ import { Button } from "../ui/button";
+ import { OpenAI } from "../Icons";
+ import { Alert, AlertTitle } from "../ui/alert";
+ import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
++import { PROVIDER_PRESENTATION } from "./usageProviders";
+ import {
+   collectExternalUsageLinks,
+   collectLimitNotices,
+@@ -679,6 +682,266 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
+   );
+ }
+ 
++type HttpQuotaSource = ReturnType<typeof collectHttpQuotaSources>[number];
++type HttpQuotaAccountItem = NonNullable<UsageLimitSourceSnapshot["quotaAccounts"]>[number];
++type HttpQuotaWindow = HttpQuotaAccountItem["windows"][number];
++
++interface HttpQuotaWindowEntry {
++  readonly window: HttpQuotaWindow;
++  readonly label: string;
++}
++
++interface HttpQuotaWindowGroup {
++  readonly key: string;
++  readonly title: string | null;
++  readonly windows: readonly HttpQuotaWindowEntry[];
++}
++
++function splitHttpWindowLabel(label: string): {
++  readonly group: string | null;
++  readonly title: string;
++} {
++  const separator = " · ";
++  const index = label.indexOf(separator);
++  if (index <= 0) return { group: null, title: label };
++  const group = label.slice(0, index).trim();
++  const title = label.slice(index + separator.length).trim();
++  if (!group || !title) return { group: null, title: label };
++  return { group, title };
++}
++
++function groupHttpQuotaWindows(
++  windows: readonly HttpQuotaWindow[],
++): readonly HttpQuotaWindowGroup[] {
++  const groups: Array<{
++    key: string;
++    title: string | null;
++    windows: HttpQuotaWindowEntry[];
++  }> = [];
++  const byKey = new Map<
++    string,
++    { key: string; title: string | null; windows: HttpQuotaWindowEntry[] }
++  >();
++  for (const window of windows) {
++    const parsed = splitHttpWindowLabel(window.label);
++    const key = parsed.group ?? "__ungrouped__";
++    let group = byKey.get(key);
++    if (!group) {
++      group = { key, title: parsed.group, windows: [] };
++      byKey.set(key, group);
++      groups.push(group);
++    }
++    group.windows.push({ window, label: parsed.title });
++  }
++  return groups;
++}
++
++function safeRemainingPercent(window: HttpQuotaWindow): number {
++  if (!Number.isFinite(window.usedPercent)) return 0;
++  return remainingPercent(window);
++}
++
++function providersForHttpSource(
++  presentations: Parameters<typeof collectLimitAccounts>[0],
++  source: HttpQuotaSource,
++): readonly ServerProvider[] {
++  for (const [environmentId, presentation] of presentations) {
++    if (source.key === `${environmentId}:${source.id}`) {
++      return presentation.serverConfig?.providers ?? [];
++    }
++  }
++  return [];
++}
++
++function resolveHttpAccountPresentation(
++  account: HttpQuotaAccountItem,
++  providers: readonly ServerProvider[],
++): {
++  readonly driver: ServerProvider["driver"] | null;
++  readonly color: string;
++} {
++  const id = account.providerInstanceId;
++  if (!id) return { driver: null, color: "var(--foreground)" };
++  const matched = providers.find((provider) => provider.instanceId === id);
++  if (matched) {
++    return {
++      driver: matched.driver,
++      color: normalizeProviderAccentColor(matched.accentColor) ?? barColor(matched.driver),
++    };
++  }
++  const known = Object.values(PROVIDER_PRESENTATION).find(
++    (entry) => String(entry.driverKind) === String(id),
++  );
++  return known
++    ? { driver: known.driverKind, color: known.color }
++    : { driver: null, color: "var(--foreground)" };
++}
++
++function HttpQuotaWindowCard({
++  label,
++  window,
++  color,
++  now,
++}: {
++  readonly label: string;
++  readonly window: HttpQuotaWindow;
++  readonly color: string;
++  readonly now: number;
++}) {
++  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
++  const gt = useGT();
++  const m = useMessages();
++  const remaining = safeRemainingPercent(window);
++  const resetsIn = formatResetsIn(window, now, m);
++  const resetsAt =
++    window.resetsAt && Number.isFinite(Date.parse(window.resetsAt))
++      ? formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m)
++      : null;
++  const summary = resetsIn
++    ? gt("{label}: {remaining}% left, {resetsIn}", {
++        label: window.label,
++        remaining,
++        resetsIn,
++      })
++    : gt("{label}: {remaining}% left", {
++        label: window.label,
++        remaining,
++      });
++
++  return (
++    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
++      <div className="flex min-w-0 flex-col gap-1">
++        <span className="truncate text-sm font-medium text-foreground">{label}</span>
++        <span className="flex items-baseline gap-2">
++          <span className="text-3xl font-semibold text-foreground tabular-nums">{remaining}%</span>
++          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
++            <span>
++              <T context="remaining usage percentage">left</T>
++            </span>
++          </span>
++        </span>
++      </div>
++      <div className="@container/pool min-w-0">
++        <SharedTooltipTrigger
++          render={
++            <div
++              role="meter"
++              aria-valuemin={0}
++              aria-valuemax={100}
++              aria-valuenow={remaining}
++              aria-valuetext={`${remaining}%`}
++              aria-label={summary}
++              tabIndex={0}
++              className="relative h-5 min-w-0 cursor-default rounded-md bg-muted outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background @2xl/pool:h-8"
++            />
++          }
++          label={
++            <div className="flex flex-col gap-0.5">
++              <span className="text-foreground">{gt("{remaining}% left", { remaining })}</span>
++              {resetsAt ? (
++                <span className="text-muted-foreground">
++                  {resetsIn
++                    ? gt("Resets {resetsAt} · {resetsIn}", { resetsAt, resetsIn })
++                    : gt("Resets {resetsAt}", { resetsAt })}
++                </span>
++              ) : null}
++            </div>
++          }
++        >
++          <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
++            {remaining > 0 ? (
++              <div
++                className="absolute inset-y-0 left-0 rounded-md opacity-35"
++                style={{ width: `${remaining}%`, backgroundColor: color }}
++              />
++            ) : null}
++          </div>
++          {resetsIn ? (
++            <div className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-xs @2xl/pool:flex">
++              <span className="ms-auto flex min-w-0 items-center gap-1.5 overflow-hidden rounded-sm bg-background/85 px-1.5 py-0.5 text-2xs whitespace-nowrap text-foreground tabular-nums">
++                <span className="truncate">{resetsIn}</span>
++              </span>
++            </div>
++          ) : null}
++        </SharedTooltipTrigger>
++        {resetsIn ? (
++          <span className="mt-1 block truncate text-2xs text-muted-foreground tabular-nums @2xl/pool:hidden">
++            {resetsIn}
++          </span>
++        ) : null}
++      </div>
++    </div>
++  );
++}
++
++function HttpQuotaSection({
++  source,
++  presentations,
++  now,
++}: {
++  readonly source: HttpQuotaSource;
++  readonly presentations: Parameters<typeof collectLimitAccounts>[0];
++  readonly now: number;
++}) {
++  const accounts = source.quotaAccounts ?? [];
++  const providers = providersForHttpSource(presentations, source);
++  const sectionDriver =
++    accounts
++      .map((account) => resolveHttpAccountPresentation(account, providers).driver)
++      .find((driver) => driver !== null) ?? null;
++
++  return (
++    <section className="flex flex-col gap-3">
++      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
++        {sectionDriver ? (
++          <ProviderInstanceIcon
++            driverKind={sectionDriver}
++            displayName={source.label}
++            indicatorBackground="var(--background)"
++            className="size-5"
++            iconClassName="size-4 text-foreground/80"
++          />
++        ) : null}
++        <span className="min-w-0 truncate">{source.label}</span>
++      </h2>
++      {accounts.map((account) => {
++        const presentation = resolveHttpAccountPresentation(account, providers);
++        const showAccountHeading =
++          accounts.length > 1 ||
++          !source.label.toLowerCase().includes(account.label.trim().toLowerCase());
++        const groups = groupHttpQuotaWindows(account.windows);
++        return (
++          <div key={account.id} className="flex flex-col gap-3">
++            {showAccountHeading ? (
++              <h3 className="text-xs font-medium text-muted-foreground">{account.label}</h3>
++            ) : null}
++            {groups.map((group) => (
++              <div key={group.key} className="flex flex-col gap-2">
++                {group.title ? (
++                  showAccountHeading ? (
++                    <h4 className="text-xs font-medium text-muted-foreground">{group.title}</h4>
++                  ) : (
++                    <h3 className="text-xs font-medium text-muted-foreground">{group.title}</h3>
++                  )
++                ) : null}
++                {group.windows.map(({ window, label }) => (
++                  <HttpQuotaWindowCard
++                    key={window.id}
++                    label={label}
++                    window={window}
++                    color={presentation.color}
++                    now={now}
++                  />
++                ))}
++              </div>
++            ))}
++          </div>
++        );
++      })}
++    </section>
++  );
++}
++
+ export function UsageLimitsPooled({
+   presentations,
+   now,
+@@ -725,29 +988,12 @@ export function UsageLimitsPooled({
+         }
+       </Popover>
+       {quotaSources.map((source) => (
+-        <section key={source.key} className="space-y-3 rounded-xl border p-4">
+-          <h2 className="text-sm font-medium">{source.label}</h2>
+-          {source.quotaAccounts?.map((account) => (
+-            <div key={account.id} className="space-y-1">
+-              <h3 className="text-sm font-medium">{account.label}</h3>
+-              {account.windows.map((window) => {
+-                const reset = formatResetsIn(window, now, m);
+-                return (
+-                  <div
+-                    key={window.id}
+-                    className="flex justify-between gap-3 text-sm text-muted-foreground"
+-                  >
+-                    <span>{window.label}</span>
+-                    <span>
+-                      {gt("{remaining}% left", { remaining: remainingPercent(window) })}
+-                      {reset ? ` · ${reset}` : ""}
+-                    </span>
+-                  </div>
+-                );
+-              })}
+-            </div>
+-          ))}
+-        </section>
++        <HttpQuotaSection
++          key={source.key}
++          source={source}
++          presentations={presentations}
++          now={now}
++        />
+       ))}
+       {externalLinks.map((link) => (
+         <section

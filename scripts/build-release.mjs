@@ -1,0 +1,20 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { PROJECT_ROOT } from "../src/config.mjs";
+import { checkRelease } from "./check-release.mjs";
+
+const check = checkRelease();
+if (!check.ok) throw new Error(`Release check failed:\n${check.issues.join("\n")}`);
+const version = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8")).version;
+const directory = path.join(PROJECT_ROOT, "artifacts");
+fs.mkdirSync(directory, { recursive: true });
+const file = path.join(directory, `t3-antigravity-quota-${version}-windows-source.zip`);
+execFileSync("tar.exe", ["-a", "-cf", file, "-C", PROJECT_ROOT, "--", ...check.files], { windowsHide: true, stdio: "pipe" });
+const listed = execFileSync("tar.exe", ["-tf", file], { windowsHide: true }).toString("utf8").trim().split(/\r?\n/).sort();
+if (JSON.stringify(listed) !== JSON.stringify(check.files)) throw new Error("Archive entries do not match the release allowlist.");
+const sha256 = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+fs.writeFileSync(`${file}.sha256`, `${sha256}  ${path.basename(file)}\n`);
+fs.writeFileSync(path.join(directory, "release-manifest.json"), JSON.stringify({ version, sha256, files: check.files }, null, 2) + "\n");
+console.log(JSON.stringify({ archive: file, sha256, files: listed.length, bytes: fs.statSync(file).size }, null, 2));
