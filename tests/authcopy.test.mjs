@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { syncAuthCopy } from "../src/authcopy.mjs";
 import { DATA_DIR, sandboxDirs } from "../src/config.mjs";
 import { assertSafeDeleteTarget } from "../src/safe-path.mjs";
+import { toolEnv } from "../src/env.mjs";
 
 const exec = promisify(execFile);
 const root = assertSafeDeleteTarget(path.join(DATA_DIR, "tests", `authcopy-${process.pid}`));
@@ -14,8 +15,9 @@ let passed = 0;
 
 async function privateAcl(dir, { protected: expectedProtected = true } = {}) {
   const quoted = dir.replaceAll("'", "''");
-  const script = `$a=Get-Acl -LiteralPath '${quoted}'; @{Protected=$a.AreAccessRulesProtected; User=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; Sids=@($a.Access | ForEach-Object {$_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value})} | ConvertTo-Json -Compress`;
-  const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true });
+  const script = `$ErrorActionPreference='Stop'; $a=Get-Acl -LiteralPath '${quoted}'; @{Protected=$a.AreAccessRulesProtected; User=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; Sids=@($a.Access | ForEach-Object {$_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value})} | ConvertTo-Json -Compress`;
+  // CI runs under pwsh 7. Its inherited PSModulePath can load incompatible modules in Windows PowerShell 5.
+  const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, env: toolEnv(process.env), timeout: 90_000 });
   const acl = JSON.parse(stdout);
   assert.equal(acl.Protected, expectedProtected, "复制失败后不能恢复父目录的宽权限");
   assert.ok(acl.Sids.length > 0);
