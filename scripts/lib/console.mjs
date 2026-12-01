@@ -23,6 +23,7 @@ export function run(file, args, { timeout = 30_000, encoding = "gbk" } = {}) {
     execFile(file, args, { windowsHide: true, timeout, maxBuffer: 8 << 20, encoding: "latin1", env: toolEnv(process.env) }, (error, stdout, stderr) => {
       resolve({
         code: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+        failure: error ? (error.killed ? "timeout" : typeof error.code === "string" ? error.code : `exit-${error.code ?? "unknown"}`) : null,
         text: decodeConsole(`${stdout ?? ""}${stderr ?? ""}`, encoding),
       });
     });

@@ -12,6 +12,7 @@ import { acquireRuntimeLease } from "../src/runtime-lease.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
+import { run as runConsole } from "../scripts/lib/console.mjs";
 
 async function fixture(run) {
   await fs.mkdir(path.join(DATA_DIR, "tests"), { recursive: true });
@@ -107,6 +108,17 @@ test("dispose waits for an authentication sync already in progress before removi
 test("failed or malformed process queries are errors, not an empty process list", async () => {
   await assert.rejects(() => processTable(async () => ({ code: 1, text: "" })), /进程|process/i);
   await assert.rejects(() => processTable(async () => ({ code: 0, text: "invalid JSON" })), /进程|process/i);
+});
+
+test("process query timeouts stay fail-closed and expose only a safe classification", async () => {
+  await assert.rejects(() => processTable(async () => ({ code: 1, failure: "timeout", text: "synthetic-private-output" })),
+    (error) => error.message.includes("timeout") && !error.message.includes("synthetic-private"));
+});
+
+test("a real timed-out system-tool child reports timeout rather than an empty process result", async () => {
+  const result = await runConsole(process.execPath, [path.join(PROJECT_ROOT, "tests", "fixtures", "silent.mjs")], { timeout: 300 });
+  assert.notEqual(result.code, 0);
+  assert.equal(result.failure, "timeout");
 });
 
 test("a failed process query cannot delete even a stale PID record", () => fixture(async (root) => {

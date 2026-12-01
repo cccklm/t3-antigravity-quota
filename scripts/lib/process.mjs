@@ -28,10 +28,15 @@ export async function processTable(query = run) {
     "-NoProfile",
     "-NonInteractive",
     "-Command",
-    "$ErrorActionPreference='Stop'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ConvertTo-Json -Compress -Depth 3",
+    "$ErrorActionPreference='Stop'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate -OperationTimeoutSec 60 | Select-Object ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ConvertTo-Json -Compress -Depth 3",
   ];
-  const { code, text } = await query("powershell.exe", ps, { encoding: "utf-8" });
-  if (code !== 0 || !text.trim()) throw new Error("无法核实进程表，未执行停止或清理");
+  // A hosted Windows runner's first PowerShell/CIM startup can exceed 30 seconds.
+  const { code, text, failure } = await query("powershell.exe", ps, { encoding: "utf-8", timeout: 90_000 });
+  if (code !== 0 || !text.trim()) {
+    const reason = ["timeout", "ENOENT", "EACCES", "EPERM", "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"].includes(failure)
+      ? failure : code === 0 ? "empty-output" : `exit-${Number.isInteger(code) ? code : "unknown"}`;
+    throw new Error(`无法核实进程表，未执行停止或清理（${reason}）`);
+  }
   try {
     const parsed = JSON.parse(text);
     const rows = Array.isArray(parsed) ? parsed : [parsed];

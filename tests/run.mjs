@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 import { findServiceProcesses } from "../scripts/lib/process.mjs";
 
 // 生命周期测试使用项目的运行时目录，不能与正在运行的额度服务共用。
+const preflightStarted = Date.now();
 if ((await findServiceProcesses()).length > 0) {
   console.error("请先运行 node scripts/stop.mjs，再执行测试；测试结束后可重新启动服务。");
   process.exit(2);
 }
+process.stdout.write(`Process ownership preflight passed (${Date.now() - preflightStarted}ms).\n`);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const files = ["unit", "contract", "service", "authcopy", "portability", "release", "security"];
