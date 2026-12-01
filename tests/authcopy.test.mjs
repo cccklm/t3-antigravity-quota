@@ -71,6 +71,16 @@ try {
     passed++;
     console.log("  ok   来源反复变化时重试保留私有目录，最终拒绝发布不稳定副本");
   }
+  {
+    const { source, dirs } = await fixture("explicit-grant");
+    await fs.mkdir(dirs.cliDir, { recursive: true });
+    await exec("icacls.exe", [dirs.cliDir, "/grant", "*S-1-5-32-545:(OI)(CI)R"], { windowsHide: true, env: toolEnv(process.env) });
+    await syncAuthCopy({ sourceAcpDir: source, sandboxDirs: dirs });
+    await privateAcl(dirs.cliDir);
+    await privateAcl(path.join(dirs.cliDir, "antigravity-oauth-token"), { protected: false });
+    passed++;
+    console.log("  ok   既有显式授权也会被移除，复制目录及令牌仅允许当前用户与 SYSTEM");
+  }
   console.log(`\n${passed} 项通过`);
 } finally {
   await fs.rm(root, { recursive: true, force: true });

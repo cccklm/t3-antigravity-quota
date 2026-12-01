@@ -8,7 +8,7 @@
 // 4) 副本目录（home\.gemini\antigravity-cli）在写令牌**之前**先收紧 ACL：
 //    断开继承，只给当前用户 SID（和 SYSTEM）访问，这样令牌不会落成「Users 可读」的默认继承权限。
 //    只动这一个目录、只做继承级授权（不加 /T），不碰沙箱里的 1GB TEMP，也不动全局安全设置。
-//    收紧失败就直接报错，不以宽权限把令牌落盘；写失败会原样撤回继承。
+//    收紧失败就直接报错，不以宽权限把令牌落盘；写失败仍保留私有 ACL。
 // 5) 读不到令牌内容，也从不打印它。
 
 import crypto from "node:crypto";
@@ -179,22 +179,37 @@ export async function copyMatchesSource({ sourceAcpDir, sandboxDirs }) {
  *   BUILTIN\Administrators(F) / SYSTEM(F) / Authenticated Users(M) / Users(RX)
  * ——也就是同机其它普通用户都能读走令牌。这里只做两件事：
  *   1) 只作用在即将放令牌的 cliDir 一个目录上；
- *   2) 用 /inheritance:r + 显式 SID 授权，**不带 /T**：目录上设置 (OI)(CI) 后，
- *      之后写进去的文件自动继承这份权限，不需要递归，也不会出现旧版 /T 全沙箱递归后
- *      文件突然只读（EPERM）的问题。
+ *   2) 在内存中移除继承和显式授权，仅加入当前用户与 SYSTEM，再一次写入 DACL。
+ *      不先 reset 为父目录的宽权限，也不递归操作 CLI 解包缓存。
  *
  * 用 SID 而不是 域\用户名：本机用户名是中文，走命令行参数时会被系统代码页转乱。
  * 失败一律抛 AuthSourceError("acl") —— 由上层中止，绝不以宽权限把令牌落盘。
  */
-export async function tightenAcl(cliDir, { env = process.env, run = icacls } = {}) {
+export async function tightenAcl(cliDir, { env = process.env, run = runTool } = {}) {
   if (process.platform !== "win32") return { applied: false, reason: "非 Windows（继承权限不适用）" };
   const resolved = assertSafeDeleteTarget(cliDir);
   await assertNoLinkedParents(resolved, { includeTarget: true });
   const sid = await currentUserSid(env);
-  const args = [resolved, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", "/C", "/Q"];
-  const out = await run("icacls", args, { env });
+  const quoted = resolved.replaceAll("'", "''");
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    `$target='${quoted}'`,
+    `$allowed=@('${sid}','S-1-5-18')`,
+    "$acl=Get-Acl -LiteralPath $target",
+    "$acl.SetAccessRuleProtection($true,$false)",
+    "foreach($rule in @($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))) { $acl.RemoveAccessRuleSpecific($rule) }",
+    "$inherit=[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'",
+    "foreach($principal in $allowed) { $rule=[System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new($principal),[System.Security.AccessControl.FileSystemRights]::FullControl,$inherit,[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow); $acl.AddAccessRule($rule) }",
+    "Set-Acl -LiteralPath $target -AclObject $acl",
+    "$check=Get-Acl -LiteralPath $target",
+    "$rules=@($check.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))",
+    "if(!$check.AreAccessRulesProtected -or $rules.Count -ne 2) { throw 'Unexpected ACL structure' }",
+    "foreach($rule in $rules) { if($rule.IdentityReference.Value -notin $allowed -or $rule.AccessControlType -ne 'Allow') { throw 'Unexpected ACL principal' } }",
+  ].join("; ");
+  const args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+  const out = await run("powershell.exe", args, { env, timeout: 90_000 });
   if (out.code !== 0) {
-    throw new AuthSourceError("acl", `收紧认证副本目录的 ACL 失败（icacls 退出码 ${out.code}，${out.summary}）`);
+    throw new AuthSourceError("acl", `收紧认证副本目录的 ACL 失败（系统工具退出码 ${out.code}）`);
   }
   // 直接验一次读权限：收紧后自己反倒读不了，就等于设置了没人能读的权限，这种情况也算失败。
   const probeFile = path.join(resolved, `.acl-probe-${crypto.randomUUID()}`);
@@ -217,8 +232,8 @@ async function currentUserSid(env) {
 }
 
 /**
- * 安全说明：这里是本项目唯一调用外部命令的地方，只接受固定的可执行文件名与参数数组
- * （不拼字符串、不走 shell），参数全部由调用方以数组形式给出。
+ * 外部命令使用固定可执行文件名和参数数组，不启用 shell。
+ * ACL 脚本只插入转义后的本项目路径和已验证的 SID，并以 UTF-16LE 编码传入。
  */
 function runTool(file, args, { env = process.env, timeout = 60_000, raw = false } = {}) {
   return new Promise((resolve) => {
